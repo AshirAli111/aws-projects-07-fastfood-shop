@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crispy Corner</title>
+<style>
+  :root { --bg:#fff7ea; --card:#fff; --line:#f0ddc0; --text:#2b1a12; --muted:#80685a;
+          --red:#c8231b; --yellow:#ffc526; --green:#18794e; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--red); color:#fff; border-bottom:6px solid var(--yellow); }
+  .wrap { max-width:1080px; margin:0 auto; padding:16px; }
+  header h1 { margin:0; font-size:2rem; font-weight:900; text-transform:uppercase; }
+  header p { margin:4px 0 0; }
+  h2 { margin:0 0 12px; font-size:1.15rem; }
+  .layout { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:16px; align-items:start; }
+  @media (max-width:820px) { .layout { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:12px; }
+  .dish { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; display:flex; flex-direction:column; gap:8px; }
+  .dish b { flex:1; }
+  .price { color:var(--red); font-weight:800; font-size:1.1rem; }
+  .muted { color:var(--muted); font-size:.88rem; }
+  button,input,select { font:inherit; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--text); padding:9px 12px; }
+  button { background:var(--red); border-color:var(--red); color:#fff; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.ghost { background:#fff; color:var(--text); border-color:var(--line); }
+  button.on { background:var(--yellow); border-color:var(--yellow); color:var(--text); }
+  button.small { padding:3px 10px; }
+  form { display:flex; flex-direction:column; gap:8px; }
+  form.inline { flex-direction:row; flex-wrap:wrap; }
+  form.inline input, form.inline select { flex:1; min-width:120px; }
+  .line { display:flex; align-items:center; gap:6px; padding:8px 0; border-bottom:1px dashed var(--line); }
+  .line span:first-child { flex:1; }
+  .total { display:flex; justify-content:space-between; font-weight:800; margin:10px 0; }
+  .tablewrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:.92rem; }
+  th,td { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  #msg { position:sticky; top:0; z-index:2; padding:10px 14px; border-radius:10px; margin-bottom:12px; font-weight:700; background:#fdeceb; color:var(--red); }
+  #msg.ok { background:#e5f6ed; color:var(--green); }
+  #msg:empty { display:none; }
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Crispy Corner</h1><p>Hot fast food. Cash on delivery or at pickup.</p></div></header>
+<main class="wrap">
+  <div id="msg" role="status"></div>
+  <div class="layout">
+    <section>
+      <div class="tabs" id="tabs"></div>
+      <div class="grid" id="menu"></div>
+    </section>
+    <aside>
+      <div class="card">
+        <h2>Your cart</h2>
+        <div id="cart"></div>
+        <div class="muted" id="fee"></div>
+        <div class="total"><span>Total</span><span id="total">Rs 0</span></div>
+        <form id="order">
+          <select name="type" id="type"><option>Delivery</option><option>Pickup</option></select>
+          <input name="customer" placeholder="Your name" maxlength="80" required>
+          <input name="phone" type="tel" placeholder="Phone number" maxlength="20" required>
+          <input name="address" id="address" placeholder="Delivery address" maxlength="200" required>
+          <button id="place">Place order</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Track order</h2>
+        <form id="track"><input name="code" placeholder="Order code" required><button class="ghost">Check status</button></form>
+        <p id="result"></p>
+      </div>
+    </aside>
+  </div>
+
+  <section class="card">
+    <h2>Staff</h2>
+    <form id="login" class="inline"><input name="token" type="password" placeholder="Admin token" required><button>Unlock</button></form>
+    <div id="panel" hidden>
+      <form id="add" class="inline">
+        <input name="name" placeholder="Item name" maxlength="80" required>
+        <select name="category" id="category"></select>
+        <input name="price" type="number" min="1" max="100000" placeholder="Price (Rs)" required>
+        <button>Add item</button>
+      </form>
+      <p><button class="ghost" id="sample">Load sample menu</button></p>
+      <h2>Orders <span class="muted">(refreshes every 15 seconds)</span></h2>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Order</th><th>Items</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table></div>
+    </div>
+  </section>
+</main>
+<script>
+let token = "", menu = [], categories = [], fee = 0, tab = "All";
+const cart = new Map();
+const $ = id => document.getElementById(id);
+const rs = n => "Rs " + n.toLocaleString("en-US");
+
+// Build elements with textContent only, so user input cannot inject HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+async function api(path, method = "GET", body) {
+  const res = await fetch(path, {method, headers: token ? {"x-admin-token": token} : {},
+    body: body && JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+function say(text, ok) { $("msg").textContent = text; $("msg").className = ok ? "ok" : ""; }
+async function run(fn) { try { await fn(); } catch (e) { say(e.message); } }
+
+function changeQty(id, step) {
+  const qty = Math.min(20, (cart.get(id) || 0) + step);
+  qty > 0 ? cart.set(id, qty) : cart.delete(id);
+  drawCart();
+}
+
+function drawMenu() {
+  const used = categories.filter(c => menu.some(m => m.category === c));
+  if (tab !== "All" && !used.includes(tab)) tab = "All";
+  $("tabs").replaceChildren(...["All", ...used].map(c =>
+    el("button", {className: c === tab ? "on" : "ghost", textContent: c, onclick: () => { tab = c; drawMenu(); }})));
+  const shown = menu.filter(m => tab === "All" || m.category === tab);
+  $("menu").replaceChildren(...shown.map(m => {
+    const card = el("div", {className: "dish"},
+      el("span", {className: "muted", textContent: m.category}),
+      el("b", {textContent: m.name}),
+      el("span", {className: "price", textContent: rs(m.price)}),
+      el("button", {textContent: m.available ? "Add to cart" : "Sold out", disabled: !m.available,
+        onclick: () => changeQty(m.id, 1)}));
+    if (token) card.append(
+      el("button", {className: "ghost", textContent: m.available ? "Mark sold out" : "Mark available",
+        onclick: () => run(async () => { await api("/api/menu/availability", "POST", {id: m.id, available: !m.available}); await loadMenu(); })}),
+      el("button", {className: "ghost", textContent: "Remove",
+        onclick: () => confirm("Remove " + m.name + "?") && run(async () => { await api("/api/menu/" + m.id, "DELETE"); await loadMenu(); })}));
+    return card;
+  }));
+  if (!shown.length) $("menu").append(el("p", {textContent: "The menu is empty. Staff can add items below."}));
+}
+
+function drawCart() {
+  let sum = 0;
+  const lines = [];
+  for (const [id, qty] of cart) {
+    const m = menu.find(x => x.id === id);
+    if (!m || !m.available) { cart.delete(id); continue; }
+    sum += m.price * qty;
+    lines.push(el("div", {className: "line"},
+      el("span", {textContent: m.name}),
+      el("button", {type: "button", className: "ghost small", textContent: "−", ariaLabel: "Less " + m.name, onclick: () => changeQty(id, -1)}),
+      el("b", {textContent: qty}),
+      el("button", {type: "button", className: "ghost small", textContent: "+", ariaLabel: "More " + m.name, onclick: () => changeQty(id, 1)})));
+  }
+  $("cart").replaceChildren(...lines);
+  if (!lines.length) $("cart").append(el("p", {className: "muted", textContent: "Your cart is empty."}));
+  const charge = $("type").value === "Delivery" && lines.length ? fee : 0;
+  $("fee").textContent = charge ? "Includes delivery fee " + rs(charge) : "";
+  $("total").textContent = rs(sum + charge);
+  $("place").disabled = !lines.length;
+}
+
+async function loadMenu() {
+  ({menu, categories, deliveryFee: fee} = await api("/api/menu"));
+  if (!$("category").options.length) $("category").append(...categories.map(c => new Option(c)));
+  $("sample").hidden = menu.length > 0;
+  drawMenu();
+  drawCart();
+}
+
+async function loadOrders() {
+  if (!token || document.activeElement.closest("#orders")) return;  // don't redraw an open dropdown
+  const {orders, stages} = await api("/api/orders");
+  $("orders").replaceChildren(...orders.map(o => {
+    const select = el("select", {ariaLabel: "Status of order " + o.code}, ...stages.map(s => new Option(s)));
+    select.value = o.status;
+    select.onchange = () => run(async () => {
+      await api("/api/progress", "POST", {code: o.code, status: select.value});
+      select.blur();
+      say("Order " + o.code + " is now " + select.value, true);
+    });
+    const cell = (...c) => el("td", {}, ...c);
+    return el("tr", {},
+      cell(el("b", {textContent: o.code}), el("div", {className: "muted", textContent: new Date(o.created * 1000).toLocaleString()})),
+      cell(...o.items.map(i => el("div", {textContent: i.quantity + " × " + i.name}))),
+      cell(el("div", {textContent: o.customer + " (" + o.phone + ")"}), el("div", {className: "muted", textContent: o.address || "Pickup"})),
+      cell(rs(o.total)),
+      cell(select));
+  }));
+}
+
+function onSubmit(id, fn) {
+  $(id).onsubmit = e => {
+    e.preventDefault();
+    const form = e.target, button = form.querySelector("button");
+    button.disabled = true;  // stops a double click placing two orders
+    run(() => fn(Object.fromEntries(new FormData(form)), form)).finally(() => { button.disabled = false; if (id === "order") drawCart(); });
+  };
+}
+onSubmit("order", async (d, form) => {
+  const items = [...cart].map(([id, quantity]) => ({id, quantity}));
+  const r = await api("/api/orders", "POST", {...d, items});
+  cart.clear(); form.reset(); syncType();
+  say("Order placed. Your code is " + r.code + ", total " + rs(r.total), true);
+  await loadOrders();
+});
+onSubmit("track", async d => {
+  $("result").textContent = "";
+  const o = await api("/api/status/" + encodeURIComponent(d.code.trim()));
+  $("result").textContent = o.status + " (" + o.type + ", " + rs(o.total) + "): " + o.items.map(i => i.quantity + " × " + i.name).join(", ");
+});
+onSubmit("login", async d => {
+  token = d.token;
+  try { await api("/api/session"); } catch (e) { token = ""; throw e; }
+  $("panel").hidden = false; $("login").hidden = true; say("Staff panel unlocked", true);
+  await loadMenu(); await loadOrders();
+});
+onSubmit("add", async (d, form) => { await api("/api/menu", "POST", d); form.reset(); await loadMenu(); });
+$("sample").onclick = () => run(async () => { await api("/api/menu/sample", "POST"); await loadMenu(); });
+
+function syncType() {
+  const delivery = $("type").value === "Delivery";
+  $("address").hidden = !delivery; $("address").required = delivery;
+  drawCart();
+}
+$("type").onchange = syncType;
+setInterval(() => run(loadOrders), 15000);
+run(loadMenu);
+</script>
+</body>
+</html>
